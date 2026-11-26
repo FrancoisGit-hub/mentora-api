@@ -406,6 +406,13 @@ builder.Services.AddOptions<MemberInviteOptions>()
 builder.Services.AddSingleton<IValidateOptions<MemberInviteOptions>, MemberInviteOptionsValidator>();
 builder.Services.AddScoped<ICoachMemberInviteService, CoachMemberInviteService>();
 
+// Lot 14ter.1: fixed login code for the store review accounts. Both settings empty = disabled;
+// .Value and the [REVIEW] line run before the migrations (below).
+builder.Services.AddOptions<StoreReviewOptions>()
+    .Bind(builder.Configuration.GetSection(StoreReviewOptions.SectionName))
+    .ValidateOnStart();
+builder.Services.AddSingleton<IValidateOptions<StoreReviewOptions>, StoreReviewOptionsValidator>();
+
 // Lot 3.3 — SignalR (enum serialization mirrors the REST JSON convention)
 builder.Services.AddSignalR()
     .AddJsonProtocol(options =>
@@ -548,6 +555,14 @@ var app = builder.Build();
     app.Logger.LogInformation(
         "[AUTH] otpRateLimit permitLimit={PermitLimit} windowMinutes={WindowMinutes}",
         authRateOpts.PermitLimit, authRateOpts.WindowMinutes);
+}
+
+// Lot 14ter.1: .Value runs StoreReviewOptionsValidator now (before migrations). The line never prints the emails nor the code.
+{
+    var storeReviewOpts = app.Services.GetRequiredService<IOptions<StoreReviewOptions>>().Value;
+    app.Logger.LogInformation(
+        "[REVIEW] storeReview enabled={Enabled} accounts={Count}",
+        storeReviewOpts.IsEnabled, storeReviewOpts.IsEnabled ? storeReviewOpts.NormalizedEmailSet().Count : 0);
 }
 
 // Lot 12.5a: .Value runs CorsOptionsValidator now (before migrations). The line prints counts and

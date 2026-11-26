@@ -9,6 +9,7 @@ using Mentora.Core.Entities;
 using Mentora.Core.Enums;
 using Mentora.Core.Exceptions;
 using Mentora.Core.Interfaces;
+using Mentora.Core.Options;
 using Mentora.Core.Settings;
 using Mentora.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -26,7 +27,8 @@ public class AuthService(
     IValidator<LogoutRequest> logoutValidator,
     ILogger<AuthService> logger,
     IHostEnvironment environment,
-    INotificationComposer notifications) : IAuthService
+    INotificationComposer notifications,
+    IOptions<StoreReviewOptions> storeReviewOptions) : IAuthService
 {
     // Single source for the OTP expiry and for the "expires in N minutes" text of the OTP mail.
     private const int OtpLifetimeMinutes = 10;
@@ -58,7 +60,10 @@ public class AuthService(
         foreach (var old in previousOtps)
             old.AuthOtpIsUsed = true;
 
-        var plainOtp = GenerateOtp();
+        // Lot 14ter.1: store review accounts get the configured fixed code and no mail. Everyone else is unchanged.
+        var storeReview = storeReviewOptions.Value;
+        var isReviewAccount = storeReview.IsReviewEmail(email);
+        var plainOtp = isReviewAccount ? storeReview.Code! : GenerateOtp();
         db.AuthOtps.Add(new AuthOtp
         {
             AuthOtpCodeHash = BCrypt.Net.BCrypt.HashPassword(plainOtp),
@@ -70,6 +75,14 @@ public class AuthService(
         await db.SaveChangesAsync();
 
         // Lot 14.3: the login code is written to the console only in Development; nowhere else.
+        if (isReviewAccount)
+        {
+            if (environment.IsDevelopment())
+                Console.WriteLine($"[OTP] {email} → store review code");
+            logger.LogInformation("[AUTH] store review code issued userId={UserId}", user.UserId);
+            return;
+        }
+
         if (environment.IsDevelopment())
             Console.WriteLine($"[OTP] {email} → {plainOtp}");
 
