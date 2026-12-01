@@ -69,6 +69,7 @@ public class CoachProgramTemplatesController(IProgramTemplateService programTemp
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     [ProducesResponseType(StatusCodes.Status422UnprocessableEntity)]
     public async Task<IActionResult> Create([FromBody] ProgramTemplateRequest request, CancellationToken ct)
     {
@@ -92,6 +93,7 @@ public class CoachProgramTemplatesController(IProgramTemplateService programTemp
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     [ProducesResponseType(StatusCodes.Status422UnprocessableEntity)]
     public async Task<IActionResult> Update(
         Guid programTemplateId, [FromBody] ProgramTemplateRequest request, CancellationToken ct)

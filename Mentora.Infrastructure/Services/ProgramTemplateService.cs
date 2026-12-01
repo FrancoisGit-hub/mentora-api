@@ -9,6 +9,7 @@ using Mentora.Core.Exceptions;
 using Mentora.Core.Interfaces;
 using Mentora.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace Mentora.Infrastructure.Services;
 
@@ -66,6 +67,7 @@ public class ProgramTemplateService(
         ProgramTemplateRequest request, Guid coachId, CancellationToken ct)
     {
         await ValidateAsync(request, coachId, ct);
+        await EnsureNameAvailableAsync(request.Name.Trim(), coachId, null, ct);
         CircuitModes.NormalizeAll(request.Body.Blocks);
 
         var now = DateTime.UtcNow;
@@ -83,7 +85,7 @@ public class ProgramTemplateService(
         };
 
         db.ProgramTemplates.Add(template);
-        await db.SaveChangesAsync(ct);
+        await SaveOrThrowNameConflictAsync(ct);
 
         return ToResponse(template);
     }
@@ -99,6 +101,7 @@ public class ProgramTemplateService(
             ?? throw new NotFoundException($"Program template {programTemplateId} not found.");
 
         await ValidateAsync(request, coachId, ct);
+        await EnsureNameAvailableAsync(request.Name.Trim(), coachId, programTemplateId, ct);
         CircuitModes.NormalizeAll(request.Body.Blocks);
 
         template.ProgramTemplateName          = request.Name.Trim();
@@ -108,7 +111,7 @@ public class ProgramTemplateService(
         template.ProgramTemplateBody          = JsonSerializer.Serialize(request.Body, JsonOptions);
         template.ProgramTemplateUpdatedDate   = DateTime.UtcNow;
 
-        await db.SaveChangesAsync(ct);
+        await SaveOrThrowNameConflictAsync(ct);
 
         return ToResponse(template);
     }
@@ -136,6 +139,43 @@ public class ProgramTemplateService(
         if (!result.IsValid)
             throw new ValidationException(result.Errors);
     }
+
+    // The unique index covers active and soft-deleted rows, so a deleted template keeps its name reserved.
+    // Comparison is exact (after trim): same case, same accents. Mentora templates (CoachId null) never match.
+    private async Task EnsureNameAvailableAsync(string name, Guid coachId, Guid? currentId, CancellationToken ct)
+    {
+        var existingIsActive = await db.ProgramTemplates
+            .Where(t => t.ProgramTemplateCoachId == coachId
+                        && t.ProgramTemplateName == name
+                        && (currentId == null || t.ProgramTemplateId != currentId))
+            .Select(t => (bool?)t.ProgramTemplateIsActive)
+            .FirstOrDefaultAsync(ct);
+
+        if (existingIsActive is not null)
+            throw NameTaken(existingIsActive);
+    }
+
+    // Safety net for two simultaneous requests that both passed the check above.
+    private async Task SaveOrThrowNameConflictAsync(CancellationToken ct)
+    {
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (IsNameViolation(ex))
+        {
+            throw NameTaken(null);
+        }
+    }
+
+    private static ConflictException NameTaken(bool? existingIsActive) =>
+        new("A program template with this name already exists.",
+            new { reason = "PROGRAM_TEMPLATE_NAME_TAKEN", existingIsActive });
+
+    private static bool IsNameViolation(DbUpdateException ex) =>
+        ex.InnerException is PostgresException pg
+        && pg.SqlState == PostgresErrorCodes.UniqueViolation
+        && pg.ConstraintName == "IX_PROGRAM_TEMPLATES_COACH_NAME";
 
     private static void ValidateScope(string scope)
     {
