@@ -1447,3 +1447,240 @@ Remove-Item "$env:TEMP\mentora-api-lot14w3.tar.gz"; Test-Path "$env:TEMP\mentora
 ```
 
 Attendu : `No such file or directory`, puis `False`. Garder `mentora-api:pre-lot14w3`, `mentora-api:lot14w2`, les fichiers `~/w3-*.txt` et `docker-compose.yml.pre-lot14w3` jusqu'au merge dans main.
+
+---
+
+## Lot 16 (02/12)
+
+Contenu : 16.1, un nom de modèle de programme déjà pris par le même coach donne un `409` avec `details.reason = "PROGRAM_TEMPLATE_NAME_TAKEN"` au lieu d'un `500` (`POST` et `PUT /api/v1/coach/program-templates`). Image `mentora-api:lot16`. Aucune migration, aucune nouvelle variable, aucun changement de nginx ; dans le compose, seule la ligne `image:` d'api-prod change. Revue : `docs/review/lot16/review-wave1.md` (0 BLOCKER, 0 SHOULD). Preuves locales : `docs/review/lot16/16.1/runtime-evidence.md`.
+
+### a. Image **[PS]**
+
+```powershell
+git --no-optional-locks status --short
+git --no-optional-locks log --oneline -1
+docker build --platform linux/amd64 -f Mentora.API/Dockerfile -t mentora-api:lot16 .
+docker run --rm --entrypoint sh mentora-api:lot16 -c "find / -xdev \( -name '*firebase-adminsdk*' -o -name 'service-account*' \) 2>/dev/null | wc -l"
+docker save -o "$env:TEMP\mentora-api-lot16.tar" mentora-api:lot16
+$t = "$env:TEMP\mentora-api-lot16.tar"; $i = [IO.File]::OpenRead($t); $o = [IO.File]::Create("$t.gz"); $g = New-Object IO.Compression.GZipStream($o, [IO.Compression.CompressionLevel]::Optimal); $i.CopyTo($g); $g.Dispose(); $o.Dispose(); $i.Dispose()
+Remove-Item "$env:TEMP\mentora-api-lot16.tar"; Get-Item "$env:TEMP\mentora-api-lot16.tar.gz" | Select-Object Name, Length
+```
+
+Attendu : arbre propre, dernier commit de la branche, `0` pour la recherche de clé dans l'image (sinon **arrêter**), une archive `.tar.gz` d'environ 250 Mo.
+
+Place disque du VPS **[SSH]**, puis envoi **[PS]** :
+
+```bash
+df -h / | tail -1
+```
+
+```powershell
+Push-Location $env:TEMP; scp mentora-api-lot16.tar.gz mentora@87.106.108.91:~/; Pop-Location
+```
+
+Attendu : au moins 3 Go libres avant l'envoi.
+
+### b. Chargement, sauvegardes **[SSH]**
+
+```bash
+docker load -i ~/mentora-api-lot16.tar.gz && docker images mentora-api --format '{{.Repository}}:{{.Tag}}\t{{.ID}}\t{{.CreatedAt}}' | head -5
+cd ~/mentora && docker exec mentora-postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > ~/backup-$(date +%Y%m%d-%H%M).dump && ls -lht ~/backup-*.dump | head -3
+cd ~/mentora && docker exec mentora-postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d mentora_prod -Fc' > ~/backup-prod-$(date +%Y%m%d-%H%M).dump && ls -lht ~/backup-prod-*.dump | head -3
+tar czf ~/backup-media-demo-$(date +%Y%m%d-%H%M).tgz -C ~/mentora media-demo && ls -lh ~/backup-media-demo-*.tgz | tail -1
+tar czf ~/backup-media-prod-$(date +%Y%m%d-%H%M).tgz -C ~/mentora media-prod && ls -lh ~/backup-media-prod-*.tgz | tail -1
+cd ~/mentora && cp docker-compose.yml docker-compose.yml.pre-lot16 && ls -l docker-compose.yml*
+docker inspect --format '{{.Config.Image}}' mentora-api-prod
+docker inspect --format '{{.Config.Image}}' mentora-api
+```
+
+Attendu : `mentora-api:lot16` listé, deux `.dump` de taille cohérente avec les précédents, deux archives `.tgz`, la copie `docker-compose.yml.pre-lot16`, l'image actuelle d'api-prod (celle du lot 14 ter, à noter pour le retour arrière) et `mentora-api:latest` pour api-demo.
+
+### c. Contrôles en lecture seule, avant **[SSH]**
+
+```bash
+for DB in '"$POSTGRES_DB"' mentora_prod; do docker exec -i mentora-postgres sh -c "psql -U \"\$POSTGRES_USER\" -d $DB -v ON_ERROR_STOP=1" <<'SQL'
+BEGIN READ ONLY;
+SELECT current_database();
+SELECT "MigrationId" FROM "__EFMigrationsHistory" ORDER BY "MigrationId" DESC LIMIT 1;
+SELECT count(*) AS modeles_coach, count(*) FILTER (WHERE NOT "PROGRAM_TEMPLATE_IS_ACTIVE") AS modeles_coach_supprimes FROM "PROGRAM_TEMPLATES" WHERE "PROGRAM_TEMPLATE_COACH_ID" IS NOT NULL;
+SELECT count(*) AS seances_types_plateforme FROM "SESSION_TEMPLATES" WHERE "COACH_ID" IS NULL AND "SESSION_TEMPLATE_IS_ACTIVE";
+ROLLBACK;
+SQL
+done
+```
+
+Attendu, sur chaque base : dernière migration `20261124234929_Lot14_9b_Notifications` (sinon **arrêter**) ; les autres nombres pour information. `seances_types_plateforme` sur api-demo dit si la preuve Q3 du point f est possible.
+
+Lignes de démarrage d'avant :
+
+```bash
+P='\[EMAIL\] routing|\[INVITE\] installUrl|\[AUTH\] otpRateLimit|\[CORS\]|\[MUX\] configured|\[AUDIO\] configured|\[ADMIN\] (auth|accounts)|\[PUSH\] configured|\[PATCH\]'
+docker logs mentora-api 2>&1 | grep -E "$P" | grep -v -E 'OTP|EMAIL-LOG' | sort -u > ~/l16-lignes-demo-avant.txt; wc -l ~/l16-lignes-demo-avant.txt
+docker logs mentora-api-prod 2>&1 | grep -E "$P" | grep -v -E 'OTP|EMAIL-LOG' | sort -u > ~/l16-lignes-prod-avant.txt; wc -l ~/l16-lignes-prod-avant.txt
+```
+
+### d. Bascule d'api-demo **[SSH]**
+
+Dans la même session SSH que le point c (la variable `P` y est définie ; la redéfinir si la session a été coupée).
+
+```bash
+cd ~/mentora && docker tag mentora-api:latest mentora-api:pre-lot16 && docker tag mentora-api:lot16 mentora-api:latest && docker compose up -d --no-deps --force-recreate api && sleep 25 && docker logs mentora-api 2>&1 | grep -c "Applying migration"
+docker logs mentora-api 2>&1 | grep -E 'Application started|fail:|crit:|Exception' | grep -v -E 'OTP|EMAIL-LOG'
+docker logs mentora-api 2>&1 | grep -E "$P" | grep -v -E 'OTP|EMAIL-LOG' | sort -u > ~/l16-lignes-demo-apres.txt; diff ~/l16-lignes-demo-avant.txt ~/l16-lignes-demo-apres.txt && echo "lignes identiques"
+curl -s -o /dev/null -w 'health %{http_code}\n' https://api-demo.mentorapp.fr/api/v1/health
+```
+
+Attendu : `0`, `Application started` sans `fail:`, `crit:` ni `Exception`, `lignes identiques`, `health 200`. Avertissements connus, sans action : lignes `[CATALOG]` et `[QUIZ]` des seeders, EF Core 20601, protection des données.
+
+### e. Preuve du 409 sur api-demo **[SSH]**
+
+Avec le coach de démo sans élève (pas une vraie boîte mail : le code est lu dans les logs, jamais affiché). Tout dans la même session SSH, rien de secret n'est affiché. Adresse tapée au clavier :
+
+```bash
+read -r -p "Adresse du coach de démo : " EM
+docker exec -i mentora-postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -v em="$1" -At' sh "$EM" <<'SQL'
+BEGIN READ ONLY;
+SELECT c."COACH_ID" FROM "USERS" u JOIN "COACHES" c ON c."USER_ID" = u."USER_ID" WHERE lower(u."USER_EMAIL") = lower(:'em');
+SELECT now();
+ROLLBACK;
+SQL
+```
+
+Attendu : `BEGIN`, un `COACH_ID`, l'heure de début (en `+00`, donc UTC), `ROLLBACK`. Les garder :
+
+```bash
+read -r -p "COACH_ID : " COACH; read -r -p "Heure de début : " T0
+```
+
+Jeton :
+
+```bash
+B=https://api-demo.mentorapp.fr; curl -s -o /dev/null -w '%{http_code}\n' -X POST "$B/api/v1/auth/otp/request" -H 'Content-Type: application/json' -d "{\"email\":\"$EM\",\"isCoach\":true}"
+CODE=$(docker logs --since 2m mentora-api 2>&1 | grep -E '\[OTP\] ' | grep -iF "$EM" | tail -1 | grep -oE '[0-9]{6}$'); echo "code lu=${#CODE} chiffres"
+TOKEN=$(curl -s -X POST "$B/api/v1/auth/otp/verify" -H 'Content-Type: application/json' -d "{\"email\":\"$EM\",\"code\":\"$CODE\",\"isCoach\":true}" | grep -o '"accessToken":"[^"]*"' | cut -d'"' -f4); unset CODE; echo "jeton lu=$([ -n "$TOKEN" ] && echo oui || echo non)"
+```
+
+Attendu : `200`, `code lu=6 chiffres`, `jeton lu=oui`.
+
+Même nom deux fois :
+
+```bash
+J='{"name":"L16 test nom en double","description":null,"goal":"GENERAL_FITNESS","durationWeeks":1,"body":{"bodyVersion":1,"blocks":[{"level":"MICROCYCLE","name":"Semaine 1","position":1,"weekNumber":1,"sessions":[]}]}}'
+R1=$(curl -s -w '\n%{http_code}' -X POST "$B/api/v1/coach/program-templates" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$J"); echo "$R1" | tail -1; TPL=$(echo "$R1" | head -1 | grep -o '"programTemplateId":"[^"]*"' | cut -d'"' -f4); echo "programTemplateId lu=$([ -n "$TPL" ] && echo oui || echo non)"
+R2=$(curl -s -w '\n%{http_code}' -X POST "$B/api/v1/coach/program-templates" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d "$J"); echo "$R2" | tail -1; echo "$R2" | head -1 | grep -oE '"(success|error|reason|existingIsActive|statusCode)":("[^"]*"|[^,}]*)'
+```
+
+Attendu : `201`, `programTemplateId lu=oui`, puis `409` avec `"success":false`, `"error":"A program template with this name already exists."`, `"reason":"PROGRAM_TEMPLATE_NAME_TAKEN"`, `"existingIsActive":true`, `"statusCode":409`. Si le premier appel répond `422`, **arrêter** et lire le corps (forme du modèle).
+
+### f. Preuve Q3 sur api-demo **[SSH]**
+
+Seulement si `seances_types_plateforme` est supérieur à 0 au point c. Même session SSH. Une séance type de la plateforme, puis les clés de son `sessionNode` :
+
+```bash
+ST=$(curl -s "$B/api/v1/coach/session-templates?scope=platform&limit=1" -H "Authorization: Bearer $TOKEN" | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4); echo "seance type lue=$([ -n "$ST" ] && echo oui || echo non)"
+curl -s "$B/api/v1/coach/session-templates/$ST" -H "Authorization: Bearer $TOKEN" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)["data"]
+n = d["sessionNode"]
+cles = []
+def parcours(x):
+    if isinstance(x, dict):
+        for k, v in x.items():
+            cles.append(k); parcours(v)
+    elif isinstance(x, list):
+        for v in x: parcours(v)
+parcours(n)
+ids = [k for k in cles if (k == "id" or k.endswith("Id")) and k != "exerciseId"]
+print("isPlatform", d.get("isPlatform"))
+print("circuits", len(n.get("circuits") or []))
+print("exerciseId", cles.count("exerciseId"))
+print("autres_cles_id", len(ids), sorted(set(ids)))
+'
+```
+
+Attendu : `seance type lue=oui`, `isPlatform True`, un nombre de circuits, `autres_cles_id 0 []`. Si `python3` n'existe pas sur le VPS, le dire et ne pas faire ce point.
+
+### g. Nettoyage du modèle de test, api-demo **[SSH]**
+
+Un seul fichier SQL ; essai à blanc terminé par `ROLLBACK`, puis la même chose terminée par `COMMIT` (seule la dernière ligne diffère) :
+
+```bash
+cat > ~/cleanup-l16-demo.sql <<'SQL'
+\set ON_ERROR_STOP on
+BEGIN;
+SELECT count(*) AS cibles FROM "PROGRAM_TEMPLATES" WHERE "PROGRAM_TEMPLATE_ID" = :'tpl' AND "PROGRAM_TEMPLATE_COACH_ID" = :'coach' AND "PROGRAM_TEMPLATE_NAME" = 'L16 test nom en double' AND "PROGRAM_TEMPLATE_CREATED_DATE" >= :'t0'::timestamptz;
+SELECT count(*) AS programmes_lies FROM "PROGRAMS" WHERE "PROGRAM_TEMPLATE_ID" = :'tpl';
+DO $$ BEGIN IF (SELECT count(*) FROM "PROGRAM_TEMPLATES" WHERE "PROGRAM_TEMPLATE_NAME" = 'L16 test nom en double') <> 1 THEN RAISE EXCEPTION 'Nettoyage L16 : il faut exactement une cible.'; END IF; END $$;
+DELETE FROM "PROGRAM_TEMPLATES" WHERE "PROGRAM_TEMPLATE_ID" = :'tpl' AND "PROGRAM_TEMPLATE_COACH_ID" = :'coach' AND "PROGRAM_TEMPLATE_NAME" = 'L16 test nom en double' AND "PROGRAM_TEMPLATE_CREATED_DATE" >= :'t0'::timestamptz;
+SELECT count(*) AS restant FROM "PROGRAM_TEMPLATES" WHERE "PROGRAM_TEMPLATE_NAME" = 'L16 test nom en double';
+SQL
+{ cat ~/cleanup-l16-demo.sql; echo 'ROLLBACK;'; } | docker exec -i mentora-postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v tpl="$1" -v coach="$2" -v t0="$3"' sh "$TPL" "$COACH" "$T0"
+```
+
+Attendu : `cibles = 1`, `programmes_lies = 0`, `DO`, `DELETE 1`, `restant = 0`, `ROLLBACK`. Seulement si c'est le cas :
+
+```bash
+{ cat ~/cleanup-l16-demo.sql; echo 'COMMIT;'; } | docker exec -i mentora-postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v tpl="$1" -v coach="$2" -v t0="$3"' sh "$TPL" "$COACH" "$T0"
+curl -s -o /dev/null -w '%{http_code}\n' "$B/api/v1/coach/program-templates/$TPL" -H "Authorization: Bearer $TOKEN"
+rm ~/cleanup-l16-demo.sql; unset TOKEN EM R1 R2 J TPL ST COACH T0 B
+```
+
+Attendu : la même sortie terminée par `COMMIT`, puis `404` (le modèle n'existe plus). Les lignes de connexion créées (code et session) restent dans la base, comme lors des essais précédents.
+
+### h. Deuxième démarrage d'api-demo **[SSH]**
+
+```bash
+cd ~/mentora && docker compose up -d --no-deps --force-recreate api && sleep 25 && docker logs mentora-api 2>&1 | grep -c "Applying migration"
+docker logs mentora-api 2>&1 | grep -E 'Application started|fail:|crit:' | grep -v -E 'OTP|EMAIL-LOG'
+```
+
+Attendu : `0`, `Application started`, sans `fail:` ni `crit:`.
+
+### i. Bascule d'api-prod **[SSH]**
+
+Seulement si les points d à h sont bons. La ligne `image:` d'api-prod est retrouvée par son service, puis remplacée par awk dans une copie, contrôlée par `diff`, et mise en place :
+
+```bash
+cd ~/mentora && L=$(awk '/^  api-prod:/{s=1} s && /^    image: mentora-api:/{print NR; exit}' docker-compose.yml); echo "ligne $L"; sed -n "${L}p" docker-compose.yml
+cd ~/mentora && awk -v L="$L" 'NR==L && /^    image: mentora-api:/ {sub(/mentora-api:.*/, "mentora-api:lot16"); n++} {print} END {if (n != 1) exit 1}' docker-compose.yml > docker-compose.yml.lot16 && diff docker-compose.yml docker-compose.yml.lot16
+```
+
+Attendu : le numéro de ligne, l'ancienne ligne `    image: mentora-api:<étiquette du lot 14 ter>`, puis un `diff` d'une seule ligne changée (ancienne étiquette, puis `mentora-api:lot16`). Seulement dans ce cas :
+
+```bash
+cd ~/mentora && mv docker-compose.yml.lot16 docker-compose.yml && docker compose config --quiet && echo "compose valide" && docker compose config | grep -E 'image: mentora-api'
+cd ~/mentora && docker compose up -d --no-deps --force-recreate api-prod && sleep 25 && docker logs mentora-api-prod 2>&1 | grep -c "Applying migration"
+docker logs mentora-api-prod 2>&1 | grep -E 'Application started|fail:|crit:|Exception' | grep -v -E 'OTP|EMAIL-LOG'
+docker logs mentora-api-prod 2>&1 | grep -E "$P" | grep -v -E 'OTP|EMAIL-LOG' | sort -u > ~/l16-lignes-prod-apres.txt; diff ~/l16-lignes-prod-avant.txt ~/l16-lignes-prod-apres.txt && echo "lignes identiques"
+docker inspect --format '{{.Config.Image}}' mentora-api-prod
+curl -s -o /dev/null -w 'health %{http_code}\n' https://api.mentorapp.fr/api/v1/health
+```
+
+Attendu : `compose valide`, `mentora-api:latest` pour api et `mentora-api:lot16` pour api-prod, `0`, `Application started` sans `fail:`, `crit:` ni `Exception`, `lignes identiques`, `mentora-api:lot16`, `health 200`.
+
+Sur PROD : aucun modèle de test. Les essais en PROD sont faits par l'équipe avec l'app.
+
+### j. Retour arrière **[SSH]**
+
+```bash
+cd ~/mentora && docker tag mentora-api:pre-lot16 mentora-api:latest && docker compose up -d --no-deps --force-recreate api
+cd ~/mentora && cp docker-compose.yml.pre-lot16 docker-compose.yml && docker compose config --quiet && docker compose up -d --no-deps --force-recreate api-prod
+```
+
+Aucune migration à défaire : le lot 16 ne change pas la base. L'image précédente répond de nouveau `500` sur un nom en double.
+
+### k. Après le déploiement
+
+**[SSH]** :
+
+```bash
+rm ~/mentora-api-lot16.tar.gz; ls ~/mentora-api-lot16.tar.gz
+```
+
+**[PS]** :
+
+```powershell
+Remove-Item "$env:TEMP\mentora-api-lot16.tar.gz"; Test-Path "$env:TEMP\mentora-api-lot16.tar.gz"
+```
+
+Attendu : `No such file or directory`, puis `False`. Garder `mentora-api:pre-lot16`, l'image du lot 14 ter, les fichiers `~/l16-*.txt` et `docker-compose.yml.pre-lot16` jusqu'au merge dans main.
